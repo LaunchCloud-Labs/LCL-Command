@@ -1,0 +1,96 @@
+name: upkeep
+
+# Four runs a day, 28 runs a week. Eligible repositories are sorted by name and
+# run (weekday * 4 + hour/6) reviews that index. Spare runs retry a repository
+# the model skipped. Public-repo minutes are free. Cross-repo writes use
+# LCL_UPKEEP_TOKEN, not the default GITHUB_TOKEN.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the proposed change and do not push or open a pull request"
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: "upkeep opens a maintenance pull request; dependabot rolls out weekly update config"
+        required: false
+        type: choice
+        options:
+          - upkeep
+          - dependabot
+        default: upkeep
+      max_prs:
+        description: "Maximum pull requests to open this run (empty uses the mode default)"
+        required: false
+        type: string
+        default: ""
+      model:
+        description: "OpenRouter model (empty uses z-ai/glm-5.3)"
+        required: false
+        type: string
+        default: ""
+      only_repos:
+        description: "Comma-separated repository names (empty uses the weekly schedule)"
+        required: false
+        type: string
+        default: ""
+      auto_merge:
+        description: "Squash-merge low-risk docs and config pull requests. Code changes stay open."
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: lcl-upkeep
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  upkeep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LCL_UPKEEP_TOKEN: ${{ secrets.LCL_UPKEEP_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      UPKEEP_REQUIRE_REPOSITORY: LaunchCloud-Labs/LCL-Command
+      UPKEEP_MODE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode || 'upkeep' }}
+      UPKEEP_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run && 'true' || 'false' }}
+      UPKEEP_MAX_PRS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.max_prs || '' }}
+      UPKEEP_MODEL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.model || '' }}
+      UPKEEP_ONLY_REPOS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.only_repos || '' }}
+      UPKEEP_AUTO_MERGE: ${{ github.event_name != 'workflow_dispatch' && 'true' || github.event.inputs.auto_merge && 'true' || 'false' }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out the upkeep bot
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run upkeep
+        run: |
+          set -eu
+          args=("${UPKEEP_MODE:-upkeep}")
+          if [ "${UPKEEP_DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "${UPKEEP_MAX_PRS}" ]; then
+            args+=(--max-prs "${UPKEEP_MAX_PRS}")
+          fi
+          if [ -n "${UPKEEP_MODEL}" ]; then
+            args+=(--model "${UPKEEP_MODEL}")
+          fi
+          if [ -n "${UPKEEP_ONLY_REPOS}" ]; then
+            args+=(--only "${UPKEEP_ONLY_REPOS}")
+          fi
+          if [ "${UPKEEP_AUTO_MERGE}" != "true" ]; then
+            args+=(--no-auto-merge)
+          fi
+          python3 -u scripts/upkeep_bot.py "${args[@]}"
