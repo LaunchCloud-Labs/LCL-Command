@@ -108,7 +108,7 @@ class Router:
         parsed = urllib.parse.urlparse(url)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
-        if parsed.netloc.endswith("openrouter.ai"):
+        if parsed.hostname == "openrouter.ai":
             payload = self.llm.pop(0)
             if isinstance(payload, int):
                 return response(payload, {"error": {"message": "unavailable"}})
@@ -173,11 +173,15 @@ class Router:
         return [
             call
             for call in self.calls
-            if call["method"] != "GET" and "api.github.com" in call["url"]
+            if call["method"] != "GET" and urllib.parse.urlparse(call["url"]).hostname == "api.github.com"
         ]
 
     def llm_payloads(self):
-        return [json.loads(call["body"]) for call in self.calls if "openrouter.ai" in call["url"]]
+        return [
+            json.loads(call["body"])
+            for call in self.calls
+            if urllib.parse.urlparse(call["url"]).hostname == "openrouter.ai"
+        ]
 
 
 def readme_world():
@@ -618,6 +622,25 @@ class DryRunTests(EnvCase):
                 upkeep_bot.OpenRouter(router, "key", upkeep_bot.DEFAULT_MODEL, upkeep_bot.FALLBACK_MODEL),
             )
         self.assertEqual(report.eligible, ["Alpha", "Beta"])
+
+    def test_pagination_refuses_an_off_host_link(self):
+        class OneShot:
+            def __init__(self):
+                self.urls = []
+
+            def request(self, method, url, headers=None, body=None, timeout=60):
+                self.urls.append(url)
+                return response(
+                    200,
+                    [repo_json("Alpha")],
+                    {"Link": '<https://evil.example/repos?page=2>; rel="next"'},
+                )
+
+        client = OneShot()
+        with self.assertRaises(upkeep_bot.FatalError):
+            upkeep_bot.Github(client, "token").list_repos(ORG)
+        self.assertEqual(len(client.urls), 1)
+        self.assertEqual(urllib.parse.urlparse(client.urls[0]).hostname, "api.github.com")
 
     def test_search_failure_falls_back_to_pull_lists(self):
         router = readme_world()

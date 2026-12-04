@@ -39,6 +39,7 @@ MAX_PRS_HARD = {"upkeep": 5, "dependabot": 30}
 MAX_EXAMINE_HARD = 6
 MAX_OUTPUT_TOKENS = 700
 GITHUB_API = "https://api.github.com"
+GITHUB_API_HOST = "api.github.com"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 BOT_MARKER = "Upkeep-Bot:"
 ROOT = Path(__file__).resolve().parent.parent
@@ -968,7 +969,9 @@ class Github:
         query = {"per_page": "100", "type": "all"}
         repos: list[Repo] = []
         while url_path:
-            if url_path.startswith("https://"):
+            if "://" in url_path:
+                if not is_github_api_url(url_path):
+                    raise FatalError("Refusing to follow a repository page link outside https://api.github.com.")
                 response = self.http.request(
                     "GET",
                     url_path,
@@ -1204,6 +1207,11 @@ class Github:
             return True
         log(f"{repo.name}: pull request #{number} stays open ({self._json_error(response)})")
         return False
+
+
+def is_github_api_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "https" and parsed.hostname == GITHUB_API_HOST
 
 
 def link_next(headers: dict) -> str | None:
