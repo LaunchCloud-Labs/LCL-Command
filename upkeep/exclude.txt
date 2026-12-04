@@ -1,0 +1,5 @@
+# Repositories to leave out of upkeep and the Dependabot rollout.
+# One name per line. Matching is case-insensitive. Blank lines and comments are ignored.
+#
+# Example:
+# homebrew-lcl-command
