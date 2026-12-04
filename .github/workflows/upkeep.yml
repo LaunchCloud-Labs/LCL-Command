@@ -59,11 +59,14 @@ jobs:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       UPKEEP_REQUIRE_REPOSITORY: LaunchCloud-Labs/LCL-Command
       UPKEEP_MODE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode || 'upkeep' }}
-      UPKEEP_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run && 'true' || 'false' }}
+      # github.event.inputs.dry_run is the string "true" or "false", and the
+      # string "false" is truthy. inputs.dry_run is a real boolean. Compare
+      # both. A schedule event sets neither, so the value stays "false".
+      UPKEEP_DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run == true || github.event.inputs.dry_run == 'true')) && 'true' || 'false' }}
       UPKEEP_MAX_PRS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.max_prs || '' }}
       UPKEEP_MODEL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.model || '' }}
       UPKEEP_ONLY_REPOS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.only_repos || '' }}
-      UPKEEP_AUTO_MERGE: ${{ github.event_name != 'workflow_dispatch' && 'true' || github.event.inputs.auto_merge && 'true' || 'false' }}
+      UPKEEP_AUTO_MERGE: ${{ (github.event_name != 'workflow_dispatch' || inputs.auto_merge == true || github.event.inputs.auto_merge == 'true') && 'true' || 'false' }}
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Check out the upkeep bot

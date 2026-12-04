@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import os
+import re
 import unittest
 import urllib.parse
 from contextlib import redirect_stdout
@@ -770,6 +771,151 @@ class CliTests(EnvCase):
         self.assertIn("$0.09", readme)
         self.assertIn("z-ai/glm-5.3", readme)
         self.assertIn("z-ai/glm-5.3-flash", readme)
+
+
+def gha_truthy(value):
+    """GitHub Actions && / || truthiness. The string "false" is truthy."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return value != ""
+    if isinstance(value, (int, float)):
+        return value != 0
+    return bool(value)
+
+
+def evaluate_gha(expression, env):
+    """Evaluate the subset of GitHub Actions expressions used in upkeep.yml."""
+    token_re = re.compile(
+        r"\s+|(?P<op>\|\||&&|==|!=)|(?P<paren>[()])|(?P<str>'(?:[^']*)')|(?P<word>[A-Za-z_][A-Za-z0-9_.]*)"
+    )
+    tokens = []
+    position = 0
+    while position < len(expression):
+        match = token_re.match(expression, position)
+        if not match:
+            raise AssertionError(f"cannot tokenize {expression[position:]!r}")
+        position = match.end()
+        if match.group("op") or match.group("paren"):
+            tokens.append(match.group(0))
+        elif match.group("str") is not None:
+            tokens.append(match.group("str")[1:-1])
+        elif match.group("word"):
+            word = match.group("word")
+            tokens.append({"true": True, "false": False, "null": None}.get(word, env.get(word)))
+    index = 0
+
+    def peek():
+        return tokens[index] if index < len(tokens) else None
+
+    def parse_or():
+        nonlocal index
+        left = parse_and()
+        while peek() == "||":
+            index += 1
+            right = parse_and()
+            left = left if gha_truthy(left) else right
+        return left
+
+    def parse_and():
+        nonlocal index
+        left = parse_eq()
+        while peek() == "&&":
+            index += 1
+            right = parse_eq()
+            left = right if gha_truthy(left) else left
+        return left
+
+    def parse_eq():
+        nonlocal index
+        left = parse_primary()
+        if peek() in {"==", "!="}:
+            op = tokens[index]
+            index += 1
+            right = parse_primary()
+            return left == right if op == "==" else left != right
+        return left
+
+    def parse_primary():
+        nonlocal index
+        token = tokens[index]
+        index += 1
+        if token == "(":
+            value = parse_or()
+            if tokens[index] != ")":
+                raise AssertionError("missing )")
+            index += 1
+            return value
+        return token
+
+    value = parse_or()
+    if index != len(tokens):
+        raise AssertionError(f"unparsed tokens: {tokens[index:]}")
+    return value
+
+
+def workflow_expression(name):
+    workflow = (ROOT / ".github" / "workflows" / "upkeep.yml").read_text(encoding="utf-8")
+    prefix = name + ": ${{"
+    for line in workflow.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(prefix) and stripped.endswith("}}"):
+            return stripped[len(prefix) : -2].strip()
+    raise AssertionError(f"{name} expression not found")
+
+
+class WorkflowDispatchFlagTests(unittest.TestCase):
+    def env(self, event_name, dry_run=None, event_dry_run=None, auto_merge=None, event_auto_merge=None):
+        return {
+            "github.event_name": event_name,
+            "inputs.dry_run": dry_run,
+            "github.event.inputs.dry_run": event_dry_run,
+            "inputs.auto_merge": auto_merge,
+            "github.event.inputs.auto_merge": event_auto_merge,
+        }
+
+    def test_string_false_is_truthy_and_the_old_pattern_is_gone(self):
+        self.assertTrue(gha_truthy("false"))
+        workflow = (ROOT / ".github" / "workflows" / "upkeep.yml").read_text(encoding="utf-8")
+        self.assertNotIn("inputs.dry_run && 'true'", workflow)
+        self.assertNotIn("inputs.auto_merge && 'true'", workflow)
+        self.assertIn('if [ "${UPKEEP_DRY_RUN}" = "true" ]', workflow)
+
+    def test_scheduled_runs_stay_live_and_still_auto_merge(self):
+        env = self.env("schedule")
+        self.assertEqual(evaluate_gha(workflow_expression("UPKEEP_DRY_RUN"), env), "false")
+        self.assertEqual(evaluate_gha(workflow_expression("UPKEEP_AUTO_MERGE"), env), "true")
+        previous = os.environ.get("UPKEEP_DRY_RUN")
+        os.environ["UPKEEP_DRY_RUN"] = "false"
+        try:
+            self.assertFalse(upkeep_bot.env_bool("UPKEEP_DRY_RUN"))
+        finally:
+            if previous is None:
+                os.environ.pop("UPKEEP_DRY_RUN", None)
+            else:
+                os.environ["UPKEEP_DRY_RUN"] = previous
+
+    def test_dispatch_false_is_live_for_both_boolean_and_string_inputs(self):
+        expression = workflow_expression("UPKEEP_DRY_RUN")
+        boolean_false = self.env("workflow_dispatch", dry_run=False, event_dry_run="false")
+        string_only_false = self.env("workflow_dispatch", event_dry_run="false")
+        self.assertEqual(evaluate_gha(expression, boolean_false), "false")
+        self.assertEqual(evaluate_gha(expression, string_only_false), "false")
+        boolean_true = self.env("workflow_dispatch", dry_run=True, event_dry_run="true")
+        string_only_true = self.env("workflow_dispatch", event_dry_run="true")
+        self.assertEqual(evaluate_gha(expression, boolean_true), "true")
+        self.assertEqual(evaluate_gha(expression, string_only_true), "true")
+
+    def test_dispatch_can_turn_auto_merge_off(self):
+        expression = workflow_expression("UPKEEP_AUTO_MERGE")
+        self.assertEqual(
+            evaluate_gha(expression, self.env("workflow_dispatch", auto_merge=False, event_auto_merge="false")),
+            "false",
+        )
+        self.assertEqual(
+            evaluate_gha(expression, self.env("workflow_dispatch", auto_merge=True, event_auto_merge="true")),
+            "true",
+        )
 
 
 if __name__ == "__main__":
