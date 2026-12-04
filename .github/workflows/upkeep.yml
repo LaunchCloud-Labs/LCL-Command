@@ -70,7 +70,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Check out the upkeep bot
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
         uses: actions/setup-python@v5
